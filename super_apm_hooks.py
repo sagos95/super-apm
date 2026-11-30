@@ -176,21 +176,63 @@ def parse_policy(args: list[str], worker=False):
     return parser.parse_args(args)
 
 
-def schedule(root: Path, args: list[str]) -> int:
+def read_payload() -> dict:
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        payload = json.loads(sys.stdin.read(65536) or "{}")
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def review_output(root: Path, payload: dict, every: bool) -> dict:
+    """Reviewed-version notice for a hook; a broken manifest is reported, never fatal."""
+    import super_apm as app
+    import super_apm_review as review
+    try:
+        rows = review.unseen(root, root / app.LOCAL, payload, every)
+    except Exception as error:
+        # The lock may be mid-rewrite by the background refresh; the next session start reports a real fault.
+        if not every:
+            return {}
+        message = str(error) if isinstance(error, review.ReviewError) else type(error).__name__
+        return {"systemMessage": f"super-apm: cannot check reviewed package versions: {message}"}
+    return review.notice(rows) if rows else {}
+
+
+def emit(event: str, output: dict, messages: list[str]):
+    text = "\n".join([*messages, output.get("systemMessage", "")]).strip()
+    document = {"systemMessage": text} if text else {}
+    if output.get("additionalContext"):
+        document["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": output["additionalContext"]}
+    if document:
+        print(json.dumps(document, ensure_ascii=False), flush=True)
+
+
+def schedule(root: Path, args: list[str], payload: dict | None = None) -> int:
     import super_apm as app
     parse_policy(args)
     app.update_ignore(root, list(app.receipt(root)))
+    messages = []
+    launch(root, args, messages)
+    emit("SessionStart", review_output(root, payload or {}, every=True), messages)
+    return 0
+
+
+def launch(root: Path, args: list[str], messages: list[str]):
+    import super_apm as app
     local = root / app.LOCAL
     with file_lock(local / ".hook-launch.lock"):
         state = read_json(local / STATE)
         if state.get("status") == "failed" and state.get("notified_at") != state.get("finished_at"):
-            print(json.dumps({"systemMessage": "super-apm: the previous background package refresh failed. Run super-apm status and retry super-apm install in this project."}))
+            messages.append("super-apm: the previous background package refresh failed. Run super-apm status and retry super-apm install in this project.")
             state["notified_at"] = state.get("finished_at")
             write_private(local / STATE, json.dumps(state, indent=2) + "\n")
         if alive(state.get("pid")) and time.time() - state.get("started_at", 0) < 3600:
-            return 0
+            return
         if time.time() - state.get("started_at", 0) < 3:
-            return 0
+            return
         logfile = local / "super-apm-hook.log"
         logfile.parent.mkdir(exist_ok=True)
         with logfile.open("ab") as output:
@@ -198,7 +240,6 @@ def schedule(root: Path, args: list[str]) -> int:
             process = subprocess.Popen([sys.executable, "-m", "super_apm", "hook-worker", "--project", str(root), *args], cwd=root, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True, env={**os.environ, "SUPER_APM_QUIET": "1"})
         state.update({"pid": process.pid, "started_at": time.time(), "status": "running"})
         write_private(local / STATE, json.dumps(state, indent=2) + "\n")
-    return 0
 
 
 def worker(args: list[str]) -> int:
@@ -276,7 +317,11 @@ def worker(args: list[str]) -> int:
 
 def prompt(root: Path) -> int:
     import super_apm_bootstrap as bootstrap
-    return bootstrap.prompt(root)
+    if not shutil.which("apm"):
+        return bootstrap.prompt(root)
+    # A background refresh may land mid-session; report only versions this session has not seen.
+    emit("UserPromptSubmit", review_output(root, read_payload(), every=False), [])
+    return 0
 
 
 def entry(root: Path, args: list[str]) -> int:
@@ -287,7 +332,7 @@ def entry(root: Path, args: list[str]) -> int:
             import super_apm_bootstrap as bootstrap
             bootstrap.emit_context("SessionStart", bootstrap.MISSING)
             return 0
-        return schedule(root, args[1:])
+        return schedule(root, args[1:], read_payload())
     if args[0] == "prompt-submit":
         return prompt(root)
     raise HookError("Unknown hook event")

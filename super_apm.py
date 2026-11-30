@@ -20,6 +20,7 @@ import super_apm_upstream as upstream
 import super_apm_hooks as hooks
 import super_apm_audit as audit
 import super_apm_hidden as hidden
+import super_apm_review as review
 import contextlib
 
 LOCAL = ".apm-local"
@@ -41,6 +42,11 @@ HELP = """super-apm — shared + local APM skills and MCP servers
       --shared-policy daily|pinned   Shared updates daily, or preserve pins
       --global-updates              Also update global APM daily
       --pre-shared SCRIPT.py        Run a project script before shared install
+  super-apm review                   Show shared packages whose installed version is not reviewed
+  super-apm review init [--trust PATTERN...]
+                                     Start tracking: record installed versions as reviewed
+  super-apm review approve PACKAGE...|--all
+                                     Record the installed version as reviewed
   super-apm migrate-local            Move the legacy .git/apm-personal installation
   super-apm upstream add PATH --source SRC --subpath DIR [--ref REF]
                                      Keep tracked PATH as a snapshot of SRC:DIR; the source
@@ -458,6 +464,22 @@ def list_packages(root: Path, scopes: list[str]) -> None:
     print(f"\n{len(rows)} packages across {', '.join(scopes)}")
 
 
+def review_command(root: Path, args: list[str]) -> int:
+    if not args:
+        return review.report(root)
+    if args[0] == "init":
+        rest = args[1:]
+        if len(rest) % 2 or any(flag != "--trust" for flag in rest[::2]):
+            raise Error("Use review init [--trust PATTERN]...")
+        review.init(root, rest[1::2])
+        return 0
+    if args[0] == "approve":
+        rest = args[1:]
+        review.approve(root, [a for a in rest if a != "--all"], "--all" in rest)
+        return 0
+    raise Error("Use review, review init or review approve")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args == ["--help"] or args == ["-h"]:
@@ -468,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] == "mcp-run":
         return mcp.run_stdio(args[1:])
     if args == ["--version"]:
-        print("super-apm 0.9.0")
+        print("super-apm 0.10.0")
         return 0
     try:
         selected = [flag[2:] for flag in ("--local", "--shared") if flag in args]
@@ -506,6 +528,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if command == "upstream":
             return upstream_command(root, args[1:])
+        if command == "review":
+            if selected == ["local"]:
+                raise Error("Review tracking covers the shared scope only")
+            return review_command(root, args[1:])
         if command == "migrate-local":
             with hooks.operation_lock(root):
                 migrate(root)
@@ -592,8 +618,8 @@ def main(argv: list[str] | None = None) -> int:
                     refresh = command == "update" and (set(packages) if packages else True)
                     reconcile_hidden(root, scope, refresh)
             return code
-    except (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError, OSError, subprocess.CalledProcessError) as exc:
-        message = str(exc) if isinstance(exc, (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError)) else type(exc).__name__
+    except (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError, review.ReviewError, OSError, subprocess.CalledProcessError) as exc:
+        message = str(exc) if isinstance(exc, (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError, review.ReviewError)) else type(exc).__name__
         print(f"super-apm: {message}", file=sys.stderr)
         return 1
 

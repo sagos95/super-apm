@@ -208,6 +208,35 @@ A background update can finish after the agent has discovered tools. Restart the
 session if it does not see newly added skills or MCP servers yet. Windows behavior
 is implemented, but native end-to-end validation has been performed on macOS.
 
+## Reviewed package versions
+
+`apm.reviewed.yaml` in the project root turns tracking on; without it nothing is
+checked. It holds `trusted` identity patterns (shell-style, `*` spans `/`) and a
+`packages` map from a package identity to the `content_hash` and `resolved_commit`
+a human reviewed. Identities are host-qualified and ref-free, as in
+`owner/repo/sub/path`; github.com is implied.
+
+```sh
+super-apm review init --trust 'my-org/*'    # record every installed version
+super-apm review                            # table; exit code 1 when a review is pending
+super-apm review approve owner/repo/path    # or --all; commit the file afterwards
+```
+
+Every remote package of the shared lock is compared, transitive ones included;
+local-path packages are project code and are skipped. Comparison uses APM's
+`content_hash`, so a commit that moves without changing the package stays
+reviewed. A lock without content hashes falls back to the commit.
+
+`SessionStart` reports every pending package in one notification: the user sees a
+`systemMessage` with old and new commits and a GitHub compare link (a tree link
+for a package never reviewed), and the agent receives the same list with an
+instruction not to use the package until the user confirms the review. Because
+the refresh runs in the background, the session that installs a new version
+starts before it lands; `UserPromptSubmit` reports versions the current session
+has not been told about yet, once per session. Notices are not blocking: an
+agent can still read the files, and the hook does not stop a skill call.
+Local and hidden dependencies are not tracked.
+
 ## Boundaries and recovery
 
 Local skills, MCP and hooks for Claude/Codex are supported. Local LSP, executable exports
