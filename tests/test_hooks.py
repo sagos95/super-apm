@@ -54,26 +54,47 @@ class HookTests(unittest.TestCase):
         gate.write_text(Path(bootstrap.__file__).read_text().replace(f'RELEASE = "{bootstrap.RELEASE}"', f'RELEASE = "{release}"'))
         return gate
 
-    def test_newer_wrapper_raises_project_release_once(self):
-        import super_apm_bootstrap as bootstrap
-        gate = self.gate("v0.9.0")
-        (self.local / hooks.STATE).write_text(json.dumps({"pid": os.getpid(), "started_at": time.time()}))
+    def start_session(self, args, state):
+        state.setdefault("pid", os.getpid()); state.setdefault("started_at", time.time())
+        (self.local / hooks.STATE).write_text(json.dumps(state))
         output = io.StringIO()
         with patch.object(subprocess, "Popen"), contextlib.redirect_stdout(output):
-            hooks.schedule(self.root, ["--shared-policy", "daily", "--global-updates"])
-        message = json.loads(output.getvalue().splitlines()[0])["systemMessage"]
-        self.assertIn(f"now requires super-apm {bootstrap.RELEASE} instead of v0.9.0", message)
-        self.assertIn(f'RELEASE = "{bootstrap.RELEASE}"', gate.read_text())
-        settings = json.loads((self.root / ".claude/settings.json").read_text())
-        self.assertIn("--shared-policy daily --global-updates", settings["hooks"]["SessionStart"][0]["hooks"][0]["command"])
-        self.assertEqual(hooks.raise_project_release(self.root, ["--shared-policy", "daily"]), "")
+            hooks.schedule(self.root, args)
+        return json.loads(output.getvalue()) if output.getvalue() else None
 
-    def test_wrapper_never_lowers_a_newer_project_release(self):
-        gate = self.gate("v99.0.0")
+    def test_newer_source_release_is_offered_once_a_day_without_touching_files(self):
+        gate = self.gate("v0.9.0")
         before = gate.read_text()
-        self.assertEqual(hooks.raise_project_release(self.root, []), "")
+        args = ["--shared-policy", "daily", "--global-updates"]
+        output = self.start_session(args, {"latest_release": "v9.1.0"})
+        self.assertIn("super-apm v9.1.0 is available; this project uses v0.9.0", output["systemMessage"])
+        self.assertIn("git+https://github.com/sagos95/super-apm.git@v9.1.0, then super-apm hooks install --shared-policy daily --global-updates", output["systemMessage"])
+        self.assertIn("only after explicit consent", output["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(gate.read_text(), before)
         self.assertFalse((self.root / ".claude/settings.json").exists())
+        state = json.loads((self.local / hooks.STATE).read_text())
+        self.assertIsNone(self.start_session(args, state))
+        state["release_offered"]["at"] -= 86400
+        self.assertIsNotNone(self.start_session(args, state))
+
+    def test_no_offer_when_project_is_current(self):
+        import super_apm_bootstrap as bootstrap
+        self.gate(bootstrap.RELEASE)
+        self.assertIsNone(self.start_session([], {"latest_release": bootstrap.RELEASE}))
+        self.assertIsNone(self.start_session([], {}))
+
+    def test_worker_reads_latest_release_once_a_day(self):
+        import super_apm_release as release
+        listing = "abc\trefs/tags/v0.9.0\ndef\trefs/tags/v0.10.0\n123\trefs/tags/v0.2.0\n456\trefs/tags/latest\n"
+        with patch.object(release.subprocess, "run") as call:
+            call.return_value.returncode = 0; call.return_value.stdout = listing
+            self.assertEqual(release.latest_release(), "v0.10.0")
+            state = {}
+            release.refresh(state, 100000.0); release.refresh(state, 101000.0)
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual(state, {"latest_release": "v0.10.0", "release_checked_at": 100000.0})
+            call.return_value.returncode = 128
+            self.assertEqual(release.latest_release(), "")
 
     def test_project_pre_step_cannot_escape_root(self):
         with self.assertRaises(hooks.HookError): hooks.install(self.root, "pinned", False, "../../outside.py")

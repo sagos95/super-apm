@@ -8,18 +8,19 @@ import shutil
 import subprocess
 import sys
 
-RELEASE = "v0.12.0"
+RELEASE = "v0.13.0"
+SOURCE = "https://github.com/sagos95/super-apm.git"
 INSTALL = ("The user approved installing super-apm and Microsoft APM. "
            "Install any missing Microsoft APM using its official platform instructions. "
            "If uv is missing, install it using https://docs.astral.sh/uv/getting-started/installation/. "
-           "Run: uv tool install --python 3.11 git+https://github.com/sagos95/super-apm.git@" + RELEASE + ". "
+           "Run: uv tool install --python 3.11 git+" + SOURCE + "@" + RELEASE + ". "
            "Make the uv tool bin directory available on PATH, run super-apm install in this project, "
            "then ask to restart the agent session. Do not add local dependencies to the shared manifest.")
 MISSING = "super-apm or Microsoft APM is missing. Reply 'ставь' (install) to set up the missing tools, or 'пропусти' (skip) to continue without package refresh for this session."
 
 
 OUTDATED = ("super-apm {have} is older than {need}, the version this project requires. Update it: "
-            "uv tool install --force --python 3.11 git+https://github.com/sagos95/super-apm.git@" + RELEASE)
+            "uv tool install --force --python 3.11 git+" + SOURCE + "@" + RELEASE)
 
 
 def version(text):

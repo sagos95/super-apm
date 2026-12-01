@@ -196,10 +196,15 @@ Python 3.8+ are present, and call an installed wrapper directly only otherwise.
 `RELEASE` in the gate is the project's required super-apm version. At session
 start the gate asks the installed wrapper for its version; an older wrapper still
 runs, and its answer gains an update request with the pinned install command for
-the user and the agent. A wrapper newer than the project's `RELEASE` reinstalls the
-project hooks with the policy it was started with, so the gate, `.claude/settings.json`
-and `.codex/hooks.json` change in the working tree and the user is asked to commit
-them. The requirement only rises; a wrapper never lowers a newer project release.
+the user and the agent. A newer wrapper runs without comment and never edits the
+project; `super-apm hooks install` is the only way to change `RELEASE`.
+
+The background worker asks the source repository for its release tags once per
+day (`git ls-remote`; an unreachable source is skipped silently). When the newest
+tag is above the project's `RELEASE`, session start offers, once per day, the
+commands that install it and rerun `super-apm hooks install` with the project's
+current policy, and names the hook files to commit. The agent is told to run them
+only after the user agrees.
 
 `SessionStart` launches a quiet background worker and returns immediately.
 With `daily`, shared packages update once per 24 hours; with `pinned`, shared

@@ -203,62 +203,44 @@ def review_output(root: Path, payload: dict, every: bool) -> dict:
     return review.notice(rows) if rows else {}
 
 
-def emit(event: str, output: dict, messages: list[str]):
-    text = "\n".join([*messages, output.get("systemMessage", "")]).strip()
+def emit(event: str, outputs: list[dict]):
+    text = "\n".join(output["systemMessage"] for output in outputs if output.get("systemMessage"))
+    context = "\n".join(output["additionalContext"] for output in outputs if output.get("additionalContext"))
     document = {"systemMessage": text} if text else {}
-    if output.get("additionalContext"):
-        document["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": output["additionalContext"]}
+    if context:
+        document["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": context}
     if document:
         print(json.dumps(document, ensure_ascii=False), flush=True)
-
-
-def raise_project_release(root: Path, args: list[str]) -> str:
-    """A newer wrapper rewrites the vendored gate and hook configs, so committing them raises the team's floor."""
-    import super_apm_bootstrap as bootstrap
-    gate = root / ".super-apm/bootstrap.py"
-    if not gate.is_file() or gate.is_symlink():
-        return ""
-    try:
-        pinned = bootstrap.version(re.search(r'^RELEASE = "([^"]+)"', gate.read_text(), re.M).group(1))
-    except (AttributeError, OSError):
-        return ""
-    own = bootstrap.version(bootstrap.RELEASE)
-    if not pinned or pinned >= own:
-        return ""
-    options = parse_policy(args)
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            install(root, options.shared_policy, options.global_updates, options.pre_shared)
-    except Exception as error:
-        return f"super-apm: cannot raise this project's super-apm release: {type(error).__name__}"
-    return (f"super-apm: this project now requires super-apm {bootstrap.RELEASE} instead of v{'.'.join(map(str, pinned))}. "
-            "Commit .super-apm/bootstrap.py, .claude/settings.json and .codex/hooks.json so teammates are asked to update; "
-            "approve the changed hooks in Codex.")
 
 
 def schedule(root: Path, args: list[str], payload: dict | None = None) -> int:
     import super_apm as app
     parse_policy(args)
     app.update_ignore(root, list(app.receipt(root)))
-    messages = [message for message in [raise_project_release(root, args)] if message]
-    launch(root, args, messages)
-    emit("SessionStart", review_output(root, payload or {}, every=True), messages)
+    outputs = launch(root, args)
+    emit("SessionStart", [*outputs, review_output(root, payload or {}, every=True)])
     return 0
 
 
-def launch(root: Path, args: list[str], messages: list[str]):
+def launch(root: Path, args: list[str]) -> list[dict]:
+    """Start the background refresh; return the notices its recorded state calls for."""
     import super_apm as app
+    import super_apm_release as release
     local = root / app.LOCAL
+    outputs = []
     with file_lock(local / ".hook-launch.lock"):
         state = read_json(local / STATE)
         if state.get("status") == "failed" and state.get("notified_at") != state.get("finished_at"):
-            messages.append("super-apm: the previous background package refresh failed. Run super-apm status and retry super-apm install in this project.")
+            outputs.append({"systemMessage": "super-apm: the previous background package refresh failed. Run super-apm status and retry super-apm install in this project."})
             state["notified_at"] = state.get("finished_at")
-            write_private(local / STATE, json.dumps(state, indent=2) + "\n")
+        offered = release.offer(root, args, state, time.time())
+        if offered:
+            outputs.append(offered)
+        write_private(local / STATE, json.dumps(state, indent=2) + "\n")
         if alive(state.get("pid")) and time.time() - state.get("started_at", 0) < 3600:
-            return
+            return outputs
         if time.time() - state.get("started_at", 0) < 3:
-            return
+            return outputs
         logfile = local / "super-apm-hook.log"
         logfile.parent.mkdir(exist_ok=True)
         with logfile.open("ab") as output:
@@ -266,6 +248,7 @@ def launch(root: Path, args: list[str], messages: list[str]):
             process = subprocess.Popen([sys.executable, "-m", "super_apm", "hook-worker", "--project", str(root), *args], cwd=root, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True, env={**os.environ, "SUPER_APM_QUIET": "1"})
         state.update({"pid": process.pid, "started_at": time.time(), "status": "running"})
         write_private(local / STATE, json.dumps(state, indent=2) + "\n")
+    return outputs
 
 
 def worker(args: list[str]) -> int:
@@ -279,6 +262,8 @@ def worker(args: list[str]) -> int:
         write_private(local / STATE, json.dumps(state, indent=2) + "\n")
     result = {}
     try:
+        import super_apm_release as release
+        release.refresh(state, time.time())
         with operation_lock(root):
             now = time.time()
             # Refresh owner-only snapshots first, so the shared install deploys the new version.
@@ -346,7 +331,7 @@ def prompt(root: Path) -> int:
     if not shutil.which("apm"):
         return bootstrap.prompt(root)
     # A background refresh may land mid-session; report only versions this session has not seen.
-    emit("UserPromptSubmit", review_output(root, read_payload(), every=False), [])
+    emit("UserPromptSubmit", [review_output(root, read_payload(), every=False)])
     return 0
 
 
