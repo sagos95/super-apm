@@ -59,9 +59,30 @@ class ReviewTests(unittest.TestCase):
             hooks.prompt(self.root)
         return json.loads(output.getvalue()) if output.getvalue() else None
 
-    def test_tracking_is_off_without_manifest(self):
-        self.assertIsNone(self.session_start())
+    def test_without_manifest_every_remote_package_is_unreviewed(self):
+        self.assertEqual([row["state"] for row in review.states(self.root)], ["new", "new"])
+        output = self.session_start()
+        self.assertIn(SKILL, output["systemMessage"])
+        self.assertIn(TRUSTED, output["systemMessage"])
+        self.assertIn(f"https://github.com/own-org/hub/tree/{OLD_COMMIT}/integrations/tracker", output["systemMessage"])
         self.assertIsNone(self.prompt())
+        self.assertFalse((self.root / review.MANIFEST).exists())
+
+    def test_trust_and_approve_create_the_manifest(self):
+        review.trust(self.root, ["own-org/*"])
+        self.assertEqual([row["id"] for row in review.pending(self.root)], [SKILL])
+        review.approve(self.root, [SKILL], False)
+        self.assertIsNone(self.session_start())
+        manifest = yaml.safe_load((self.root / review.MANIFEST).read_text())
+        self.assertEqual(manifest["trusted"], ["own-org/*"])
+        with self.assertRaises(review.ReviewError): review.trust(self.root, [])
+
+    def test_long_lists_are_cut_for_the_session_notice(self):
+        extra = [dependency(f"vendor/pkg{index}", "", NEW_COMMIT, str(index)) for index in range(12)]
+        self.lock(OLD_COMMIT, "1111", extra)
+        message = self.session_start()["systemMessage"]
+        self.assertIn("14 shared package(s)", message)
+        self.assertIn("… and 4 more: super-apm review", message)
 
     def test_init_records_remote_packages_except_trusted(self):
         review.init(self.root, ["own-org/*"])
@@ -141,6 +162,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(app.main(["review"]), 0)
             self.assertEqual(app.main(["review", "--local"]), 1)
             self.assertEqual(app.main(["review", "init", "--trust"]), 1)
+            self.assertEqual(app.main(["review", "trust", "third/*"]), 0)
 
 
 if __name__ == "__main__":

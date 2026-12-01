@@ -1,8 +1,8 @@
 """Human review of shared package versions: compare installed content with apm.reviewed.yaml.
 
-Tracking is opt-in: it starts once the project commits apm.reviewed.yaml. A package is
-reviewed when its locked content hash equals the recorded one, or when its identity
-matches a `trusted` pattern. Session hooks report every other package once per session.
+Tracking is always on: without apm.reviewed.yaml no package counts as reviewed. A package
+is reviewed when its locked content hash equals the one recorded in the committed file, or
+when its identity matches a `trusted` pattern. Session hooks report every other package.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from super_apm_mcp import write_private
 MANIFEST = "apm.reviewed.yaml"
 NOTIFIED = "super-apm-review-notified.json"
 KEPT_SESSIONS = 20
+LISTED = 10
 HEADER = ("# Shared APM package versions reviewed by a human; maintained by `super-apm review`.\n"
           "# A package whose installed content differs from its entry here is reported at session start.\n")
 
@@ -37,10 +38,6 @@ def _read_yaml(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ReviewError(f"Expected a YAML mapping: {path.name}")
     return value
-
-
-def enabled(root: Path) -> bool:
-    return (root / MANIFEST).is_file()
 
 
 def load(root: Path) -> dict:
@@ -108,8 +105,8 @@ def pending(root: Path) -> list[dict]:
 
 
 def init(root: Path, trust: list[str]):
-    if enabled(root):
-        raise ReviewError(f"{MANIFEST} already exists; use review approve")
+    if (root / MANIFEST).exists():
+        raise ReviewError(f"{MANIFEST} already exists; use review approve or review trust")
     if not (root / "apm.lock.yaml").is_file():
         raise ReviewError("No shared apm.lock.yaml yet; run super-apm install first")
     manifest = {"trusted": trust, "packages": {}}
@@ -120,9 +117,16 @@ def init(root: Path, trust: list[str]):
     print(f"[super-apm] created {MANIFEST}: {len(manifest['packages'])} package(s) recorded as reviewed, {len(trust)} trusted pattern(s)")
 
 
+def trust(root: Path, patterns: list[str]):
+    if not patterns:
+        raise ReviewError("Name the identity patterns to trust, such as 'my-org/*'")
+    manifest = load(root)
+    manifest["trusted"] += [pattern for pattern in patterns if pattern not in manifest["trusted"]]
+    save(root, manifest)
+    print(f"[super-apm] trusted: {', '.join(manifest['trusted'])}. Commit {MANIFEST} so the change reaches everyone.")
+
+
 def approve(root: Path, references: list[str], everything: bool):
-    if not enabled(root):
-        raise ReviewError(f"Review tracking is off; create {MANIFEST} with super-apm review init")
     if not references and not everything:
         raise ReviewError("Name the packages to approve, or pass --all")
     manifest = load(root)
@@ -141,9 +145,6 @@ def approve(root: Path, references: list[str], everything: bool):
 
 
 def report(root: Path) -> int:
-    if not enabled(root):
-        print(f"Review tracking is off; create {MANIFEST} with super-apm review init")
-        return 0
     rows = states(root)
     table = [["PACKAGE", "STATE", "REVIEWED", "INSTALLED"]]
     table += [[row["id"], row["state"], row["reviewed_commit"][:12] or "—", row["commit"][:12] or "—"] for row in rows]
@@ -164,9 +165,12 @@ def describe(row: dict) -> str:
 
 
 def notice(rows: list[dict]) -> dict:
-    lines = "\n".join(describe(row) for row in rows)
-    user = (f"super-apm: {len(rows)} shared package(s) changed since their last human review:\n{lines}\n"
-            f"After review run super-apm review approve PACKAGE (or --all) and commit {MANIFEST}.")
+    lines = "\n".join(describe(row) for row in rows[:LISTED])
+    if len(rows) > LISTED:
+        lines += f"\n  … and {len(rows) - LISTED} more: super-apm review"
+    user = (f"super-apm: {len(rows)} shared package(s) are installed in a version no human has reviewed:\n{lines}\n"
+            f"After review run super-apm review approve PACKAGE (or --all) and commit {MANIFEST}; "
+            "skip your own organization with super-apm review trust 'org/*'.")
     agent = (f"These shared APM packages are installed in a version no human has reviewed:\n{lines}\n"
              "Mention this to the user in your next reply. Do not use their skills, commands, agents or hooks "
              "until the user confirms the review; offer to work without them or to open the diff links.")
@@ -180,8 +184,6 @@ def _session_key(payload: dict) -> str:
 
 def unseen(root: Path, local: Path, payload: dict, every: bool) -> list[dict]:
     """Pending packages to report now; `every` reports all of them (session start), else only new ones."""
-    if not enabled(root):
-        return []
     rows = pending(root)
     key = _session_key(payload)
     if not key:

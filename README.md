@@ -25,7 +25,7 @@ Super-apm lets you install and update both team tools and your own additions wit
 Requires Python 3.11+, Git, uv, and APM on your PATH. Tested with APM 0.32.0.
 
 ```sh
-uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.10.0'
+uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.11.0'
 ```
 
 ## Use
@@ -107,15 +107,15 @@ Approve the changed hooks in Codex and restart your agent session.
 
 ## Review of package updates
 
-Daily updates bring other people's code to the agent without a human looking at it. To be warned, record the reviewed versions in a committed file:
+Daily updates bring other people's code to the agent without a human looking at it, so super-apm warns about every shared package whose installed version nobody has reviewed. This works in every project with no setup. Reviewed versions live in the committed `apm.reviewed.yaml`:
 
 ```sh
-super-apm review init --trust 'my-org/*'   # current versions count as reviewed
-super-apm review                           # what changed since the last review
-super-apm review approve owner/repo/skill  # after reading the diff; then commit apm.reviewed.yaml
+super-apm review                           # what needs review, with diff links
+super-apm review approve owner/repo/skill  # after reading the diff; or --all
+super-apm review trust 'my-org/*'          # never report your own organization
 ```
 
-When an installed package's content differs from `apm.reviewed.yaml`, every session start shows the package, the old and new commits and a GitHub diff link, and the agent is told not to use the package until you confirm the review. An update that lands in the background mid-session is reported at the next prompt. Packages matching `--trust` are not checked.
+Commit `apm.reviewed.yaml` after approving so the warning clears for everyone. Until then every session start shows each unreviewed package with its old and new commits and a GitHub link, and the agent is told not to use the package until you confirm the review. An update that lands in the background mid-session is reported at the next prompt.
 
 ## More
 

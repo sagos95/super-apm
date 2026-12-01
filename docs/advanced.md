@@ -210,16 +210,17 @@ is implemented, but native end-to-end validation has been performed on macOS.
 
 ## Reviewed package versions
 
-`apm.reviewed.yaml` in the project root turns tracking on; without it nothing is
-checked. It holds `trusted` identity patterns (shell-style, `*` spans `/`) and a
+Tracking is always on. Without `apm.reviewed.yaml` in the project root no package
+counts as reviewed, so a new project reports every remote package. The file holds `trusted` identity patterns (shell-style, `*` spans `/`) and a
 `packages` map from a package identity to the `content_hash` and `resolved_commit`
 a human reviewed. Identities are host-qualified and ref-free, as in
 `owner/repo/sub/path`; github.com is implied.
 
 ```sh
-super-apm review init --trust 'my-org/*'    # record every installed version
 super-apm review                            # table; exit code 1 when a review is pending
-super-apm review approve owner/repo/path    # or --all; commit the file afterwards
+super-apm review approve owner/repo/path    # or --all; creates the file if needed
+super-apm review trust 'my-org/*'           # add a trusted pattern
+super-apm review init --trust 'my-org/*'    # new file: trust patterns, approve the rest
 ```
 
 Every remote package of the shared lock is compared, transitive ones included;
@@ -230,7 +231,8 @@ reviewed. A lock without content hashes falls back to the commit.
 `SessionStart` reports every pending package in one notification: the user sees a
 `systemMessage` with old and new commits and a GitHub compare link (a tree link
 for a package never reviewed), and the agent receives the same list with an
-instruction not to use the package until the user confirms the review. Because
+instruction not to use the package until the user confirms the review. The first
+ten packages are listed; `super-apm review` shows the rest. Because
 the refresh runs in the background, the session that installs a new version
 starts before it lands; `UserPromptSubmit` reports versions the current session
 has not been told about yet, once per session. Notices are not blocking: an
