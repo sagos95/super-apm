@@ -21,6 +21,7 @@ import super_apm_hooks as hooks
 import super_apm_audit as audit
 import super_apm_hidden as hidden
 import super_apm_review as review
+import super_apm_bootstrap as bootstrap
 import contextlib
 
 LOCAL = ".apm-local"
@@ -494,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] == "mcp-run":
         return mcp.run_stdio(args[1:])
     if args == ["--version"]:
-        print("super-apm 0.11.0")
+        print(f"super-apm {bootstrap.RELEASE[1:]}")
         return 0
     try:
         selected = [flag[2:] for flag in ("--local", "--shared") if flag in args]

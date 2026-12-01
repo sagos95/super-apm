@@ -48,6 +48,33 @@ class HookTests(unittest.TestCase):
         self.assertEqual(hooks.install(self.root, "daily", True), 0)
         self.assertEqual((self.root / ".claude/settings.json").read_bytes(), before)
 
+    def gate(self, release):
+        gate = self.root / ".super-apm/bootstrap.py"; gate.parent.mkdir(exist_ok=True)
+        import super_apm_bootstrap as bootstrap
+        gate.write_text(Path(bootstrap.__file__).read_text().replace(f'RELEASE = "{bootstrap.RELEASE}"', f'RELEASE = "{release}"'))
+        return gate
+
+    def test_newer_wrapper_raises_project_release_once(self):
+        import super_apm_bootstrap as bootstrap
+        gate = self.gate("v0.9.0")
+        (self.local / hooks.STATE).write_text(json.dumps({"pid": os.getpid(), "started_at": time.time()}))
+        output = io.StringIO()
+        with patch.object(subprocess, "Popen"), contextlib.redirect_stdout(output):
+            hooks.schedule(self.root, ["--shared-policy", "daily", "--global-updates"])
+        message = json.loads(output.getvalue().splitlines()[0])["systemMessage"]
+        self.assertIn(f"now requires super-apm {bootstrap.RELEASE} instead of v0.9.0", message)
+        self.assertIn(f'RELEASE = "{bootstrap.RELEASE}"', gate.read_text())
+        settings = json.loads((self.root / ".claude/settings.json").read_text())
+        self.assertIn("--shared-policy daily --global-updates", settings["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        self.assertEqual(hooks.raise_project_release(self.root, ["--shared-policy", "daily"]), "")
+
+    def test_wrapper_never_lowers_a_newer_project_release(self):
+        gate = self.gate("v99.0.0")
+        before = gate.read_text()
+        self.assertEqual(hooks.raise_project_release(self.root, []), "")
+        self.assertEqual(gate.read_text(), before)
+        self.assertFalse((self.root / ".claude/settings.json").exists())
+
     def test_project_pre_step_cannot_escape_root(self):
         with self.assertRaises(hooks.HookError): hooks.install(self.root, "pinned", False, "../../outside.py")
         self.assertFalse((self.root / ".claude/settings.json").exists())

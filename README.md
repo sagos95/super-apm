@@ -25,7 +25,7 @@ Super-apm lets you install and update both team tools and your own additions wit
 Requires Python 3.11+, Git, uv, and APM on your PATH. Tested with APM 0.32.0.
 
 ```sh
-uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.11.0'
+uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.12.0'
 ```
 
 ## Use
@@ -121,6 +121,6 @@ Commit `apm.reviewed.yaml` after approving so the warning clears for everyone. U
 
 [Advanced guide](docs/advanced.md): MCP and hook setup, additional commands, recovery, and development. Local MCP and hooks require Git-ignored project configuration files.
 
-To upgrade super-apm itself, repeat the install command with `--force` and the desired version tag.
+To upgrade super-apm itself, repeat the install command with `--force` and the desired version tag. A project records the release it requires in `.super-apm/bootstrap.py`: an older installed super-apm gets an update request at session start, and a newer one raises the project's requirement to its own version, leaving the changed hook files for you to commit.
 
 [MIT license](LICENSE).

@@ -191,6 +191,16 @@ structured blocking gate. An installed wrapper does not need a system Python.
 The launcher also searches the standard uv and Homebrew executable directories.
 Approve the changed hooks in Codex and restart the client session to activate them.
 
+The launchers run the vendored gate first whenever `.super-apm/bootstrap.py` and
+Python 3.8+ are present, and call an installed wrapper directly only otherwise.
+`RELEASE` in the gate is the project's required super-apm version. At session
+start the gate asks the installed wrapper for its version; an older wrapper still
+runs, and its answer gains an update request with the pinned install command for
+the user and the agent. A wrapper newer than the project's `RELEASE` reinstalls the
+project hooks with the policy it was started with, so the gate, `.claude/settings.json`
+and `.codex/hooks.json` change in the working tree and the user is asked to commit
+them. The requirement only rises; a wrapper never lowers a newer project release.
+
 `SessionStart` launches a quiet background worker and returns immediately.
 With `daily`, shared packages update once per 24 hours; with `pinned`, shared
 packages run ordinary `apm install` and retain their existing lockfile policy.

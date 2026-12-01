@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -75,20 +76,21 @@ def is_managed(handler: dict) -> bool:
 
 def bootstrap_commands(verb: str, arguments: str):
     # Resolve the project at execution time, including when the client starts in a subdirectory.
+    # The vendored gate runs first so it can compare the installed wrapper with the project's release.
     shell = ("# super-apm bootstrap\n"
              'R="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"\n'
              'cd "$R" || exit 1\n'
              'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"\n'
-             'if command -v super-apm >/dev/null 2>&1; then exec super-apm hook ' + verb + arguments + '; fi\n'
-             'for p in python3 python; do\n'
+             'if [ -f .super-apm/bootstrap.py ]; then for p in python3 python; do\n'
              '  if command -v "$p" >/dev/null 2>&1 && "$p" -c "import sys;sys.exit(sys.version_info < (3,8))" 2>/dev/null; then exec "$p" .super-apm/bootstrap.py ' + verb + arguments + '; fi\n'
-             'done\n'
+             'done; fi\n'
+             'if command -v super-apm >/dev/null 2>&1; then exec super-apm hook ' + verb + arguments + '; fi\n'
              "printf '%s\\n' '" + json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart" if verb == "session-start" else "UserPromptSubmit", "additionalContext": "Package refresh is unavailable: super-apm and Python 3.8+ are missing. Ask the user to choose install or skip; if they explicitly choose install, set up uv, super-apm and Microsoft APM using official instructions, then run super-apm install. Otherwise continue without refresh. Do not install tools without consent."}}) + "'\n")
     ps = ("# super-apm bootstrap\n"
           "$r = $env:CLAUDE_PROJECT_DIR; if (-not $r) { $r = git rev-parse --show-toplevel 2>$null }; if ($r) { Set-Location $r }\n"
           "$env:PATH = $env:PATH + [IO.Path]::PathSeparator + (Join-Path $HOME '.local/bin')\n"
+          "if (Test-Path .super-apm/bootstrap.py) { foreach ($p in @('python3','python','py')) { if (Get-Command $p -ErrorAction SilentlyContinue) { & $p -c 'import sys;sys.exit(sys.version_info < (3,8))' 2>$null; if ($LASTEXITCODE -eq 0) { & $p .super-apm/bootstrap.py " + verb + arguments + "; exit $LASTEXITCODE } } } }\n"
           "if (Get-Command super-apm -ErrorAction SilentlyContinue) { & super-apm hook " + verb + arguments + "; exit $LASTEXITCODE }\n"
-          "foreach ($p in @('python3','python','py')) { if (Get-Command $p -ErrorAction SilentlyContinue) { & $p -c 'import sys;sys.exit(sys.version_info < (3,8))' 2>$null; if ($LASTEXITCODE -eq 0) { & $p .super-apm/bootstrap.py " + verb + arguments + "; exit $LASTEXITCODE } } }\n"
           "'" + json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart" if verb == "session-start" else "UserPromptSubmit", "additionalContext": "Package refresh is unavailable: super-apm and Python 3.8+ are missing. Ask for install or skip. Only after explicit install consent, install uv, super-apm and Microsoft APM using official instructions, then run super-apm install. Otherwise continue without refresh."}}) + "'\n")
     import base64
     windows = "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
@@ -210,11 +212,35 @@ def emit(event: str, output: dict, messages: list[str]):
         print(json.dumps(document, ensure_ascii=False), flush=True)
 
 
+def raise_project_release(root: Path, args: list[str]) -> str:
+    """A newer wrapper rewrites the vendored gate and hook configs, so committing them raises the team's floor."""
+    import super_apm_bootstrap as bootstrap
+    gate = root / ".super-apm/bootstrap.py"
+    if not gate.is_file() or gate.is_symlink():
+        return ""
+    try:
+        pinned = bootstrap.version(re.search(r'^RELEASE = "([^"]+)"', gate.read_text(), re.M).group(1))
+    except (AttributeError, OSError):
+        return ""
+    own = bootstrap.version(bootstrap.RELEASE)
+    if not pinned or pinned >= own:
+        return ""
+    options = parse_policy(args)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            install(root, options.shared_policy, options.global_updates, options.pre_shared)
+    except Exception as error:
+        return f"super-apm: cannot raise this project's super-apm release: {type(error).__name__}"
+    return (f"super-apm: this project now requires super-apm {bootstrap.RELEASE} instead of v{'.'.join(map(str, pinned))}. "
+            "Commit .super-apm/bootstrap.py, .claude/settings.json and .codex/hooks.json so teammates are asked to update; "
+            "approve the changed hooks in Codex.")
+
+
 def schedule(root: Path, args: list[str], payload: dict | None = None) -> int:
     import super_apm as app
     parse_policy(args)
     app.update_ignore(root, list(app.receipt(root)))
-    messages = []
+    messages = [message for message in [raise_project_release(root, args)] if message]
     launch(root, args, messages)
     emit("SessionStart", review_output(root, payload or {}, every=True), messages)
     return 0
