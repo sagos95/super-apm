@@ -124,6 +124,52 @@ raise SystemExit(int(os.environ.get("FAKE_APM_EXIT", "0")))
         self.assertFalse((self.root / ".agents/skills/first").exists())
         self.assertFalse((self.root / ".gitignore").exists())
 
+    def aliased_skill_folders(self, name="example-skill"):
+        (self.root / "skills").mkdir()
+        for client in (".claude", ".agents"):
+            (self.root / client).mkdir()
+            (self.root / client / "skills").symlink_to("../skills", target_is_directory=True)
+            source = self.root / app.LOCAL / client / "skills" / name
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("---\nname: " + name + "\n---\nAliased\n")
+        return self.root / "skills" / name
+
+    def test_aliased_skill_folders_get_one_working_link(self):
+        self.manifest(True)
+        link = self.aliased_skill_folders()
+        self.assertEqual(app.sync(self.root), 1)
+        self.assertEqual(os.readlink(link), "../.apm-local/.agents/skills/example-skill")
+        self.assertIn("Aliased", (link / "SKILL.md").read_text())
+        self.assertEqual(list(app.receipt(self.root)), [".agents/skills/example-skill"])
+        self.assertEqual(app.sync(self.root), 1)
+        self.assertEqual(os.readlink(link), "../.apm-local/.agents/skills/example-skill")
+
+    def test_link_written_against_alias_is_repaired(self):
+        self.manifest(True)
+        link = self.aliased_skill_folders()
+        link.symlink_to("../../.apm-local/.agents/skills/example-skill", target_is_directory=True)
+        (self.root / app.LOCAL / app.RECEIPT).write_text(json.dumps({
+            ".agents/skills/example-skill": ".apm-local/.agents/skills/example-skill",
+            ".claude/skills/example-skill": ".apm-local/.claude/skills/example-skill"}))
+        self.assertEqual(app.sync(self.root), 1)
+        self.assertEqual(os.readlink(link), "../.apm-local/.agents/skills/example-skill")
+        self.assertTrue((link / "SKILL.md").is_file())
+
+    def test_foreign_skill_in_aliased_folder_still_conflicts(self):
+        self.manifest(True)
+        link = self.aliased_skill_folders()
+        link.mkdir()
+        with self.assertRaises(app.Error):
+            app.sync(self.root)
+
+    def test_empty_client_folder_is_not_an_unsupported_output(self):
+        self.skill()
+        (self.root / app.LOCAL / ".claude/.cc-writes").mkdir(parents=True)
+        self.assertEqual(app.sync(self.root), 1)
+        (self.root / app.LOCAL / ".claude/.cc-writes/note").write_text("x")
+        with self.assertRaises(app.Error):
+            app.sync(self.root)
+
     def test_tracked_skill_cannot_be_shadowed(self):
         self.skill()
         target = self.root / ".agents/skills/example-skill"

@@ -107,8 +107,29 @@ def trash(path: Path) -> None:
     shutil.move(str(path), str(destination / f"{path.name}-{uuid.uuid4().hex}"))
 
 
+def link_text(path: Path, target: Path) -> str:
+    # Relative to the physical folder: agent folders often alias .claude/skills and .agents/skills to one skills/.
+    return os.path.relpath(target, path.parent.resolve())
+
+
 def owned_link(path: Path, target: Path) -> bool:
-    return path.is_symlink() and os.readlink(path) == os.path.relpath(target, path.parent)
+    # Older releases wrote the link relative to the aliased folder; it is still ours, so it can be repaired.
+    return path.is_symlink() and os.readlink(path) in {link_text(path, target), os.path.relpath(target, path.parent)}
+
+
+def place(root: Path, name: str) -> Path:
+    """Where a link name lands once folder aliases are resolved."""
+    return (root / name).parent.resolve() / Path(name).name
+
+
+def unique_places(root: Path, sources: dict[str, Path]) -> dict[str, Path]:
+    """One link per physical place; .agents comes first, so it wins when .claude/skills aliases it."""
+    result, seen = {}, set()
+    for name, source in sources.items():
+        if place(root, name) not in seen:
+            seen.add(place(root, name))
+            result[name] = source
+    return result
 
 
 def update_ignore(root: Path, paths: list[str]) -> None:
@@ -165,7 +186,8 @@ def local_sources(root: Path) -> dict[str, Path]:
     for client, names in allowed.items():
         folder = local / client
         for item in folder.iterdir() if folder.is_dir() else []:
-            if item.name not in names:
+            # An empty folder exposes nothing; Claude Code leaves .cc-writes behind in any project it opens.
+            if item.name not in names and not (item.is_dir() and not item.is_symlink() and not any(item.iterdir())):
                 raise Error(f"Unsupported local APM output: {client}/{item.name}; only skills, MCP and hooks are exposed")
     return result
 
@@ -200,11 +222,14 @@ def sync(root: Path, allow_shared_conflicts: bool = False) -> int:
     if local.is_symlink() or tracked(root, local):
         raise Error("The local installation must be an untracked real directory")
     os.chmod(local, 0o700)
-    desired = local_sources(root)
+    desired = unique_places(root, local_sources(root))
+    places = {place(root, name) for name in desired}
     previous = receipt(root)
+    # A recorded alias of a link that is kept is the same file on disk: neither checked nor removed.
+    aliases = {name for name in previous if name not in desired and place(root, name) in places}
     reserved = shared_names(root)
     # Check the entire plan before changing any project links.
-    for name in set(desired) | set(previous):
+    for name in (set(desired) | set(previous)) - aliases:
         path = root / name
         if not path.parent.resolve().is_relative_to(root.resolve()):
             raise Error(f"Skill destination escapes the project: {name}")
@@ -213,20 +238,24 @@ def sync(root: Path, allow_shared_conflicts: bool = False) -> int:
         if name in desired and Path(name).name in reserved and not allow_shared_conflicts:
             raise Error(f"A shared package also owns this skill: {name}; select one scope")
         if path.exists() or path.is_symlink():
-            if name not in previous or not owned_link(path, root / previous[name]):
+            ours = name in previous and owned_link(path, root / previous[name])
+            ours = ours or any(owned_link(path, root / previous[alias]) for alias in aliases if place(root, alias) == place(root, name))
+            if not ours and not (name in desired and owned_link(path, desired[name])):
                 raise Error(f"An existing file or foreign link conflicts with local scope: {name}")
     mcp_plan = mcp.prepare(root)
     hook_plan = localhooks.prepare(root)
     update_ignore(root, sorted(desired) + mcp_plan[2] + hook_plan[2])
     for name, old_target in previous.items():
         path = root / name
-        if name not in desired and path.is_symlink():
+        if name not in desired and name not in aliases and path.is_symlink():
             trash(path)
     for name, source in desired.items():
         path = root / name
+        if path.is_symlink() and os.readlink(path) != link_text(path, source):
+            trash(path)  # Our own link with a stale target; checked above, recreated below.
         if not path.is_symlink():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(os.path.relpath(source, path.parent), target_is_directory=True)
+            path.symlink_to(link_text(path, source), target_is_directory=True)
     state = {name: str(source.relative_to(root)) for name, source in sorted(desired.items())}
     content = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
     path = local / RECEIPT
@@ -559,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "status":
             print(f"shared: {root / 'apm.yml'}")
             print(f"local: {root / LOCAL / 'apm.yml'}")
-            desired = local_sources(root)
+            desired = unique_places(root, local_sources(root))
             healthy = sum(owned_link(root / name, path) and (root / name / "SKILL.md").is_file() for name, path in desired.items())
             print(f"local links: {healthy}/{len(desired)} healthy")
             owners = hidden.health(root)

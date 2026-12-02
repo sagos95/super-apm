@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-RELEASE = "v0.14.0"
+RELEASE = "v0.14.1"
 SOURCE = "https://github.com/sagos95/super-apm.git"
 INSTALL = ("The user approved installing super-apm and Microsoft APM. "
            "Install any missing Microsoft APM using its official platform instructions. "

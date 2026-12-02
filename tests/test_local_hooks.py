@@ -138,6 +138,7 @@ class LocalHookTests(unittest.TestCase):
         self.record(".claude", self.guard_record())
         self.assertEqual(super_apm.local_sources(self.root), {})
         (self.local / ".claude/agents").mkdir()
+        (self.local / ".claude/agents/example.md").write_text("example")
         with self.assertRaises(super_apm.Error):
             super_apm.local_sources(self.root)
 
