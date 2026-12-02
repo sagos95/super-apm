@@ -25,7 +25,7 @@ Super-apm позволяет устанавливать и обновлять к
 Нужны Python 3.11+, Git, uv и APM на PATH. Проверено с APM 0.32.0.
 
 ```sh
-uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.13.0'
+uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.14.0'
 ```
 
 ## Использование
@@ -97,11 +97,11 @@ def hidden_dir(package: str) -> Path | None:
 
 ## Автообновление
 
-```sh
-super-apm hooks install --shared-policy daily
-```
+`super-apm install` и `super-apm update` включают автообновление сами. При старте сессии агента пакеты и их скрытые зависимости обновляются в фоне раз в сутки.
 
-При старте сессии агента пакеты и их скрытые зависимости обновляются в фоне раз в сутки. Чтобы сохранить закреплённые общие версии, используйте `--shared-policy pinned`; локальные пакеты продолжат обновляться ежедневно.
+Хук ставится туда, где проект держит пакеты. Если в проекте есть общий `apm.yml`, хук пишется в `.claude/settings.json`, `.codex/hooks.json` и `.super-apm/bootstrap.py`: закоммитьте их, чтобы обновлялась вся команда. Если пакеты только локальные, хук пишется в исключённые из Git `.claude/settings.local.json` и `.codex/config.toml`, и другие люди его не видят. Уже стоящий хук не меняется.
+
+Чтобы хук не ставился, передайте `--no-hooks` или задайте `SUPER_APM_NO_HOOKS=1`; это редкий случай. Чтобы закрепить общие версии, выполните `super-apm hooks install --shared-policy pinned`; локальные пакеты продолжат обновляться ежедневно.
 
 Одобрите изменённые хуки в Codex и перезапустите сессию агента.
 

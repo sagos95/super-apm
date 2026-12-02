@@ -218,4 +218,121 @@ class HookTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, stderr)
 
 
+class RefreshOnInstallTests(unittest.TestCase):
+    """Every install turns on the daily refresh unless some hook already does it."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="super-apm-ensure-test-")).resolve()
+        self.root = self.base / "project"; self.root.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        fake = self.base / "apm"
+        # Like APM, an install that names a package creates the manifest of the scope it runs in.
+        fake.write_text('#!/bin/sh\nif [ "$1" = install ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] && [ ! -f apm.yml ]; then echo "name: x" > apm.yml; fi\nexit 0\n')
+        fake.chmod(0o755)
+        self.env = patch.dict(os.environ, {"SUPER_APM_EXECUTABLE": str(fake)}); self.env.start()
+        os.environ.pop("SUPER_APM_NO_HOOKS", None)
+        self.cwd = Path.cwd(); os.chdir(self.root)
+        self.quiet = contextlib.redirect_stdout(io.StringIO()); self.quiet.__enter__()
+
+    def tearDown(self):
+        self.quiet.__exit__(None, None, None)
+        os.chdir(self.cwd); self.env.stop()
+
+    def local_only(self):
+        local = self.root / ".apm-local"; local.mkdir(exist_ok=True)
+        (local / "apm.yml").write_text("name: local\ndependencies: {apm: []}\n")
+
+    def refresh_groups(self, relative):
+        path = self.root / relative
+        if not path.exists():
+            return 0
+        events = hooks.read_config(path).get("hooks", {})
+        return sum(hooks.is_managed(h) for groups in events.values() for g in groups for h in g["hooks"])
+
+    def test_local_only_install_adds_refresh_to_ignored_configs(self):
+        self.assertEqual(app.main(["install", "example/pkg", "--local"]), 0)
+        self.assertEqual(self.refresh_groups(".claude/settings.local.json"), 2)
+        self.assertEqual(self.refresh_groups(".codex/config.toml"), 2)
+        self.assertFalse((self.root / ".claude/settings.json").exists())
+        self.assertFalse((self.root / ".super-apm/bootstrap.py").exists())
+        ignore = (self.root / ".gitignore").read_text()
+        self.assertIn("/.claude/settings.local.json", ignore)
+        self.assertIn("/.codex/config.toml", ignore)
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.root, capture_output=True, text=True).stdout
+        self.assertEqual(status.split(), ["??", ".gitignore"])
+
+    def test_repeated_install_does_not_duplicate_local_refresh(self):
+        self.assertEqual(app.main(["install", "example/pkg", "--local"]), 0)
+        before = (self.root / ".codex/config.toml").read_text()
+        self.assertEqual(app.main(["install"]), 0)
+        self.assertEqual((self.root / ".codex/config.toml").read_text(), before)
+        self.assertEqual(self.refresh_groups(".claude/settings.local.json"), 2)
+
+    def test_local_refresh_keeps_user_settings_and_package_hooks(self):
+        self.local_only()
+        settings = self.root / ".claude/settings.local.json"; settings.parent.mkdir()
+        foreign = {"hooks": [{"type": "command", "command": "example-guard"}]}
+        settings.write_text(json.dumps({"permissions": {"allow": ["example"]}, "hooks": {"SessionStart": [foreign]}}))
+        codex = self.root / ".codex/config.toml"; codex.parent.mkdir()
+        codex.write_text('model = "example"\n')
+        self.assertEqual(app.main(["install"]), 0)
+        result = json.loads(settings.read_text())
+        self.assertEqual(result["permissions"], {"allow": ["example"]})
+        self.assertEqual(result["hooks"]["SessionStart"][0], foreign)
+        self.assertIn('model = "example"', codex.read_text())
+        self.assertEqual(self.refresh_groups(".codex/config.toml"), 2)
+
+    def test_shared_install_adds_tracked_refresh_with_daily_policy(self):
+        self.assertEqual(app.main(["install", "example/pkg"]), 0)
+        self.assertEqual(self.refresh_groups(".claude/settings.json"), 2)
+        self.assertEqual(self.refresh_groups(".codex/hooks.json"), 2)
+        self.assertTrue((self.root / ".super-apm/bootstrap.py").is_file())
+        self.assertIn("--shared-policy daily", (self.root / ".claude/settings.json").read_text())
+        self.assertFalse((self.root / ".claude/settings.local.json").exists())
+
+    def test_existing_pinned_refresh_stays_pinned(self):
+        (self.root / "apm.yml").write_text("name: example\ndependencies: {apm: []}\n")
+        hooks.install(self.root, "pinned", False)
+        before = (self.root / ".claude/settings.json").read_text()
+        self.assertEqual(app.main(["install"]), 0)
+        self.assertEqual((self.root / ".claude/settings.json").read_text(), before)
+
+    def test_shared_refresh_replaces_local_one_and_keeps_foreign_handlers(self):
+        self.assertEqual(app.main(["install", "example/pkg", "--local"]), 0)
+        settings = self.root / ".claude/settings.local.json"
+        document = json.loads(settings.read_text())
+        document["hooks"]["SessionStart"].append({"hooks": [{"type": "command", "command": "example-guard"}]})
+        settings.write_text(json.dumps(document))
+        self.assertEqual(app.main(["install", "example/shared"]), 0)
+        self.assertEqual(self.refresh_groups(".claude/settings.json"), 2)
+        self.assertEqual(self.refresh_groups(".claude/settings.local.json"), 0)
+        self.assertEqual(self.refresh_groups(".codex/config.toml"), 0)
+        self.assertEqual(json.loads(settings.read_text())["hooks"], {"SessionStart": [{"hooks": [{"type": "command", "command": "example-guard"}]}]})
+
+    def test_opt_out_by_flag_or_environment(self):
+        self.assertEqual(app.main(["install", "example/pkg", "--local", "--no-hooks"]), 0)
+        with patch.dict(os.environ, {"SUPER_APM_NO_HOOKS": "1"}):
+            self.assertEqual(app.main(["install"]), 0)
+        self.assertFalse((self.root / ".claude/settings.local.json").exists())
+        self.assertFalse((self.root / ".codex/config.toml").exists())
+
+    def test_dry_run_and_failed_install_add_nothing(self):
+        self.local_only()
+        self.assertEqual(app.main(["install", "--dry-run"]), 0)
+        with patch.dict(os.environ, {"SUPER_APM_EXECUTABLE": "/usr/bin/false"}):
+            self.assertNotEqual(app.main(["install"]), 0)
+        self.assertFalse((self.root / ".claude/settings.local.json").exists())
+
+    def test_tracked_local_config_is_reported_without_failing_install(self):
+        self.local_only()
+        settings = self.root / ".claude/settings.local.json"; settings.parent.mkdir(); settings.write_text("{}")
+        subprocess.run(["git", "add", "-f", str(settings)], cwd=self.root, check=True)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(app.main(["install"]), 0)
+        self.assertIn("refresh hook was not added", errors.getvalue())
+        self.assertEqual(settings.read_text(), "{}")
+        self.assertFalse((self.root / ".codex/config.toml").exists())
+
+
 if __name__ == "__main__": unittest.main()

@@ -33,6 +33,7 @@ HELP = """super-apm — shared + local APM skills and MCP servers
   super-apm install                  Install both configured scopes
   super-apm install PACKAGE          Add a shared dependency
   super-apm install PACKAGE --local  Add a Git-ignored local dependency
+      --no-hooks                    Do not add the daily refresh hook (also SUPER_APM_NO_HOOKS=1)
   super-apm update [PACKAGE...]      Update both scopes, or route named packages
   super-apm list                     List shared and local dependencies
   super-apm audit                    Audit both installations
@@ -111,7 +112,7 @@ def owned_link(path: Path, target: Path) -> bool:
 
 
 def update_ignore(root: Path, paths: list[str]) -> None:
-    paths = [*paths, *mcp.private_paths(root), *localhooks.private_paths(root), *hidden.private_paths(root)]
+    paths = [*paths, *mcp.private_paths(root), *localhooks.private_paths(root), *hooks.private_paths(root), *hidden.private_paths(root)]
     path = root / ".gitignore"
     source = path.read_text() if path.exists() else ""
     if source.count(START) != source.count(END) or source.count(START) > 1:
@@ -498,6 +499,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"super-apm {bootstrap.RELEASE[1:]}")
         return 0
     try:
+        # Every install turns on the daily refresh; opting out is a rare, explicit choice.
+        refresh_hook = "--no-hooks" not in args and not os.environ.get("SUPER_APM_NO_HOOKS")
+        args = [a for a in args if a != "--no-hooks"]
         selected = [flag[2:] for flag in ("--local", "--shared") if flag in args]
         if len(selected) > 1:
             raise Error("Choose either --local or --shared")
@@ -622,6 +626,12 @@ def main(argv: list[str] | None = None) -> int:
                 if mutating:
                     refresh = command == "update" and (set(packages) if packages else True)
                     reconcile_hidden(root, scope, refresh)
+            if not code and refresh_hook and command in {"install", "update"} and not dry_run:
+                try:
+                    hooks.ensure(root)
+                except (hooks.HookError, OSError) as error:
+                    message = str(error) if isinstance(error, hooks.HookError) else type(error).__name__
+                    print(f"super-apm: packages installed, but the daily refresh hook was not added: {message}", file=sys.stderr)
             return code
     except (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError, review.ReviewError, OSError, subprocess.CalledProcessError) as exc:
         message = str(exc) if isinstance(exc, (Error, mcp.MCPError, hooks.HookError, localhooks.HookError, upstream.UpstreamError, audit.AuditError, hidden.HiddenError, review.ReviewError)) else type(exc).__name__

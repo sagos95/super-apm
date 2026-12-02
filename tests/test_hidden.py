@@ -152,7 +152,7 @@ class HiddenTests(unittest.TestCase):
         self.assertEqual(self.lock_calls(), [["lock"]])
         manifest = yaml.safe_load((self.root / hidden.HIDDEN / hidden.WORK / "router/apm.yml").read_text())
         self.assertEqual(manifest["dependencies"]["apm"], ["acme/skills/skills/animate#v1", "acme/kit/plugins/strategy/skills/plan"])
-        self.assertFalse((self.root / ".claude").exists())
+        self.assertFalse((self.root / ".claude/skills").exists())
 
     def test_global_install_materializes_under_global_apm(self):
         home = self.base / "home/.apm"

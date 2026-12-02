@@ -145,7 +145,135 @@ def install(root: Path, policy: str, global_updates: bool, pre_shared: str | Non
             write_private(target, path.read_text())
         write_private(path, content)
     print(f"[super-apm] updated {len(changes)} hook configs; shared={policy}, local=daily", flush=True)
+    strip_private(root)
     return len(changes)
+
+
+SHARED_CONFIGS = (".claude/settings.json", ".codex/hooks.json")
+# Git-ignored per-machine configs: Claude Code merges settings.local.json, Codex reads inline [hooks] tables.
+PRIVATE_CONFIGS = (".claude/settings.local.json", ".codex/config.toml")
+REFRESH_EVENTS = (("SessionStart", "session-start"), ("UserPromptSubmit", "prompt-submit"))
+
+
+def read_config(path: Path):
+    import super_apm_mcp as mcp
+    try:
+        return mcp.read_config(path)
+    except mcp.MCPError:
+        raise HookError(f"Cannot parse hook configuration: {path.name}") from None
+
+
+def has_refresh(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    events = read_config(path).get("hooks") or {}
+    return hasattr(events, "items") and any(
+        is_managed(handler)
+        for groups in events.values() for group in (groups or []) if hasattr(group, "get")
+        for handler in (group.get("hooks") or []) if hasattr(handler, "get"))
+
+
+def private_paths(root: Path) -> list[str]:
+    found = []
+    for relative in PRIVATE_CONFIGS:
+        with contextlib.suppress(HookError):
+            if has_refresh(root / relative):
+                found.append(relative)
+    return found
+
+
+def private_destination(root: Path, relative: str) -> Path:
+    import super_apm_mcp as mcp
+    path = root / relative
+    if path.is_symlink() or path.parent.is_symlink() or not path.parent.resolve().is_relative_to(root.resolve()):
+        raise HookError(f"Unsafe hook configuration destination: {relative}")
+    if mcp.tracked(root, path):
+        raise HookError(f"Package refresh needs a Git-ignored config; tracked file: {relative}")
+    return path
+
+
+def write_config(path: Path, document):
+    import tomlkit
+    write_private(path, tomlkit.dumps(document) if path.suffix == ".toml" else json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+
+
+def install_private(root: Path) -> None:
+    """Add the refresh hook to the Git-ignored configs of a project without shared hooks."""
+    import tomlkit
+    import super_apm as app
+    planned = []
+    for relative in PRIVATE_CONFIGS:
+        path = private_destination(root, relative)
+        document = read_config(path)
+        events = document.get("hooks")
+        if events is None:
+            events = tomlkit.table() if path.suffix == ".toml" else {}
+            document["hooks"] = events
+        elif not hasattr(events, "items"):
+            raise HookError(f"Invalid hook map: {relative}")
+        for event, verb in REFRESH_EVENTS:
+            shell, windows, polyglot = bootstrap_commands(verb, " --shared-policy daily" if verb == "session-start" else "")
+            if path.suffix == ".toml":
+                handlers = tomlkit.aot()
+                handlers.append(tomlkit.item({"type": "command", "command": shell, "commandWindows": windows, "timeout": 20}))
+                group = tomlkit.table()
+                group.add("hooks", handlers)
+                if event not in events:
+                    events.add(event, tomlkit.aot())
+                events[event].append(group)
+            else:
+                events.setdefault(event, []).append({"hooks": [{"type": "command", "command": polyglot, "timeout": 20}]})
+        planned.append((path, document))
+    # Both configs are parsed and checked before either is written.
+    for path, document in planned:
+        write_config(path, document)
+    app.update_ignore(root, list(app.receipt(root)))
+
+
+def strip_private(root: Path) -> None:
+    """Drop refresh hooks from Git-ignored configs once the shared configs carry them."""
+    for relative in PRIVATE_CONFIGS:
+        path = root / relative
+        if path.is_symlink() or not has_refresh(path):
+            continue
+        document = read_config(path)
+        events = document["hooks"]
+        for event in list(events):
+            groups = events[event]
+            for group in list(groups):
+                kept = [handler for handler in group.get("hooks", []) if not is_managed(handler)]
+                if len(kept) == len(group.get("hooks", [])):
+                    continue
+                if kept:
+                    group["hooks"] = kept
+                else:
+                    groups.remove(group)
+            if not groups:
+                del events[event]
+        if not events:
+            del document["hooks"]
+        write_config(path, document)
+
+
+def ensure(root: Path) -> None:
+    """Turn on the daily package refresh after an install, unless a hook already does it.
+
+    A project with a shared manifest gets the hook in its tracked configs, as `hooks install` writes
+    them, so the whole team refreshes. A local-only project gets it in Git-ignored configs, which
+    change nothing for other people. An existing refresh hook stays as it is, so a pinned policy
+    stays pinned.
+    """
+    if any(has_refresh(root / relative) for relative in SHARED_CONFIGS):
+        return
+    if (root / "apm.yml").is_file():
+        install(root, "daily", False)
+        print("[super-apm] daily package refresh enabled; commit .super-apm/bootstrap.py, .claude/settings.json "
+              "and .codex/hooks.json so the team gets it", flush=True)
+        return
+    if any(has_refresh(root / relative) for relative in PRIVATE_CONFIGS):
+        return
+    install_private(root)
+    print("[super-apm] daily package refresh enabled in .claude/settings.local.json and .codex/config.toml", flush=True)
 
 
 def alive(pid) -> bool:

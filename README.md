@@ -25,7 +25,7 @@ Super-apm lets you install and update both team tools and your own additions wit
 Requires Python 3.11+, Git, uv, and APM on your PATH. Tested with APM 0.32.0.
 
 ```sh
-uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.13.0'
+uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.14.0'
 ```
 
 ## Use
@@ -97,11 +97,11 @@ Without super-apm, the router installs without its methods. The lock is per mach
 
 ## Automatic updates
 
-```sh
-super-apm hooks install --shared-policy daily
-```
+`super-apm install` and `super-apm update` turn the automatic updates on by themselves. At the start of an agent session, packages and their hidden dependencies refresh in the background once per day.
 
-At the start of an agent session, packages and their hidden dependencies refresh in the background once per day. Use `--shared-policy pinned` to keep shared versions fixed; local packages still update daily.
+The hook goes where the project keeps its packages. A project with a shared `apm.yml` gets it in `.claude/settings.json`, `.codex/hooks.json` and `.super-apm/bootstrap.py`; commit them so the whole team updates. A project with only local packages gets it in the Git-ignored `.claude/settings.local.json` and `.codex/config.toml`, which nobody else sees. A hook that is already there stays as it is.
+
+To skip the hook, which should be rare, pass `--no-hooks` or set `SUPER_APM_NO_HOOKS=1`. To keep shared versions fixed, run `super-apm hooks install --shared-policy pinned`; local packages still update daily.
 
 Approve the changed hooks in Codex and restart your agent session.
 

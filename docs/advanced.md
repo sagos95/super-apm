@@ -178,6 +178,16 @@ super-apm hooks install --shared-policy pinned --pre-shared scripts/prepare.py
 super-apm hooks install --shared-policy daily --global-updates
 ```
 
+`super-apm install` and `super-apm update` call this with `daily` when the project has
+a shared `apm.yml` and neither hook configuration carries a refresh handler yet. A
+project with only local packages instead gets the same launchers in the Git-ignored
+`.claude/settings.local.json` and inline `[hooks]` tables of `.codex/config.toml`,
+without a vendored gate; both files join the managed `.gitignore` block, and a tracked
+one is reported without failing the install. An existing refresh handler, shared or
+local, is never rewritten by an install. `hooks install` writes the shared handlers
+and removes local ones, so a session never starts two refreshes. `--no-hooks` or
+`SUPER_APM_NO_HOOKS=1` skips the automatic step.
+
 This replaces old `apm-hooks` or super-apm handlers in `.claude/settings.json` and
 `.codex/hooks.json`, preserving unrelated handlers and settings. Changed originals
 are backed up under ignored `.apm-local/hook-backups/`. Reinstalling is idempotent.
