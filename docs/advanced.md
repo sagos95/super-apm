@@ -25,8 +25,8 @@ APM commands continue to work normally on the shared scope.
 
 Tracked files, foreign links and overlapping shared/local skill names are rejected.
 Only entries recorded in local ownership receipts may be retired. Updates are not
-an atomic transaction across the two installations; a failed later step returns
-failure even when an earlier step completed. No Git commits or pushes are automatic.
+an atomic transaction across the two installations: a failed install or update of one
+scope still runs the other and returns failure at the end. A failed uninstall stops. No Git commits or pushes are automatic.
 
 ## Auditing nested worktrees
 
@@ -222,6 +222,7 @@ packages run ordinary `apm install` and retain their existing lockfile policy.
 **Local packages update once per 24 hours in either mode.** Other sessions install
 from the current locks. Only successful refreshes advance the timestamps; failures
 retry at the next session. A shared failure does not prevent the local attempt.
+A partial update, described below, counts as that day's update.
 
 A project lock serializes refreshes and interactive mutations. Duplicate session
 starts do not launch overlapping workers. Global updates are opt-in and use a
@@ -232,6 +233,33 @@ produces one notification at the next session start. The prompt hook handles eit
 A background update can finish after the agent has discovered tools. Restart the
 session if it does not see newly added skills or MCP servers yet. Windows behavior
 is implemented, but native end-to-end validation has been performed on macOS.
+
+## Failed packages
+
+APM 0.32 reports a failure only as text. super-apm copies that text while it is shown,
+matches it to the packages in `apm.yml` and prints the package with a short reason. On a
+terminal APM runs in a pseudo-terminal of the same size, so its colours and questions work
+as before; a Windows terminal is not captured, and the summary then points to APM's output.
+If the text names no declared package, such as when another APM process holds the lock for
+120 seconds, only the reason is given and no package is blamed.
+
+APM rolls back `apm_modules` and the lockfile of a failed run, and super-apm does not work
+around that. After a failed full `update --yes` it calls `apm update` again with the names of
+the healthy packages. This is APM's own way to leave the others at their locked commit, so it
+requires a lock entry for every failed package. A further broken package found by the retry is
+left out as well, up to three retries. An `update` without `--yes` is not repeated, because it
+asks questions.
+
+Hidden dependencies are reconciled after a failure with one difference: a package missing from
+the lock is not treated as removed, so its output never goes to Trash. If nothing was updated,
+the background worker keeps the hidden versions it already has. Global installs (`-g`) still
+skip hidden dependencies after a failure.
+
+`.apm-local/super-apm-hook.json` keeps the last failure of each scope under `failures`. After a
+partial update later sessions install from the lock and succeed, so `status` goes on listing the
+broken package until an update succeeds or the package leaves `apm.yml`. The log and the state
+hold package names and redacted reasons, never APM's output: URL credentials, parameters, known
+token formats and values of secret-looking environment variables are removed.
 
 ## Reviewed package versions
 

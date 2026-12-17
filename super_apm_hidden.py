@@ -450,11 +450,13 @@ def relevant(root: Path, scope: str) -> bool:
     return any(data["scope"] == scope for data in discover(root).values())
 
 
-def reconcile(root: Path, scope: str, trash, update: bool | set[str] = False) -> int:
+def reconcile(root: Path, scope: str, trash, update: bool | set[str] = False, keep_missing: bool = False) -> int:
     """Materialize hidden dependencies of one scope's packages; return the dependency count.
 
     update: False keeps locked versions, True refreshes every package of the scope,
     a set refreshes only the named packages.
+    keep_missing: after a failed install a package may be absent from the lock without having
+    been removed, so its output stays.
     """
     found = discover(root)
     state = read_state(root)
@@ -463,7 +465,7 @@ def reconcile(root: Path, scope: str, trash, update: bool | set[str] = False) ->
             raise HiddenError(f"{name} declares hidden dependencies in both scopes; select one scope")
     failures, count = [], 0
     for name, record in sorted(state.items()):
-        if record.get("scope") == scope and name not in found:
+        if record.get("scope") == scope and name not in found and not keep_missing:
             try:
                 retire(root, name, record, trash)
                 del state[name]

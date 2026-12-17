@@ -22,6 +22,7 @@ import super_apm_audit as audit
 import super_apm_hidden as hidden
 import super_apm_review as review
 import super_apm_bootstrap as bootstrap
+import super_apm_failure as failure
 import contextlib
 
 LOCAL = ".apm-local"
@@ -268,7 +269,7 @@ def sync(root: Path, allow_shared_conflicts: bool = False) -> int:
     return len(desired)
 
 
-def reconcile_hidden(root: Path, scope: str, update: bool | set[str] = False) -> int:
+def reconcile_hidden(root: Path, scope: str, update: bool | set[str] = False, keep_missing: bool = False) -> int:
     """Materialize hidden dependencies declared by the scope's installed packages."""
     if not hidden.relevant(root, scope):
         return 0
@@ -277,7 +278,7 @@ def reconcile_hidden(root: Path, scope: str, update: bool | set[str] = False) ->
         raise Error(f"{hidden.HIDDEN} must be an untracked real directory")
     folder.mkdir(exist_ok=True)
     update_ignore(root, list(receipt(root)))
-    return hidden.reconcile(root, scope, trash, update)
+    return hidden.reconcile(root, scope, trash, update, keep_missing)
 
 
 def global_root() -> Path:
@@ -310,7 +311,8 @@ def init_local(root: Path) -> None:
         path.write_text(yaml.safe_dump({"name": "local", "version": "1.0.0", "targets": ["claude", "codex"], "dependencies": {"apm": []}}, sort_keys=False))
 
 
-def native(root: Path, scope: str, args: list[str]) -> int:
+def native(root: Path, scope: str, args: list[str], captured: list[str] | None = None) -> int:
+    """Run APM in a scope; `captured` receives a copy of its output for failure reports."""
     cwd = root if scope == "shared" else root / LOCAL
     if scope == "local":
         local_sources(root)
@@ -350,12 +352,27 @@ def native(root: Path, scope: str, args: list[str]) -> int:
     try:
         if scope == "shared" and args[0] == "audit":
             return audit.run(cwd, executable, args, output)
+        if captured is not None:
+            return failure.run([executable, *args], cwd, quiet, captured)
         return subprocess.run([executable, *args], cwd=cwd, stdout=output, stderr=output).returncode
     finally:
         if detached:
             plan = mcp.prepare(root)
             update_ignore(root, list(receipt(root)) + plan[2])
             mcp.apply(root, plan, trash)
+
+
+def deploy(root: Path, scope: str, args: list[str]) -> failure.Outcome:
+    """Install or update a scope and say which packages failed."""
+    return failure.deploy(lambda call, captured: native(root, scope, call, captured),
+                          root if scope == "shared" else root / LOCAL, args, package_args(args))
+
+
+def report(scope: str, command: str, outcome: failure.Outcome) -> None:
+    verb = "updated" if command == "update" else "installed"
+    detail = failure.describe(outcome.record()) or "see the APM output above"
+    rest = f"; the other {scope} packages were updated" if outcome.others_updated else ""
+    print(f"super-apm: {scope} packages were not {verb}: {detail}{rest}", file=sys.stderr, flush=True)
 
 
 def identities(root: Path) -> set[str]:
@@ -597,6 +614,8 @@ def main(argv: list[str] | None = None) -> int:
             hook_state = hooks.read_json(root / LOCAL / hooks.STATE)
             if hook_state:
                 print(f"background refresh: {hook_state.get('status', 'unknown')}")
+                for scope, record in hooks.failures(hook_state).items():
+                    print(f"  {hooks.failure_line(scope, record)}")
             return 0 if healthy == len(desired) and all(ok for _, _, ok in owners) else 1
         if command == "list":
             if len(args) != 1:
@@ -639,22 +658,41 @@ def main(argv: list[str] | None = None) -> int:
         with lock:
             if mutating and (root / LOCAL / "apm.yml").exists():
                 sync(root, allow_shared_conflicts=command == "uninstall")
-            code = 0
-            for scope in scopes:
-                scoped = args
-                if command in {"update", "uninstall"} and packages and not selected:
-                    scoped = [a for a in args if a not in packages or routed[a] == scope]
-                result = native(root, scope, scoped)
-                code = code or result
-                if result:
-                    if mutating:
-                        break
-                    continue
-                if mutating and (root / LOCAL / "apm.yml").exists():
-                    sync(root)
-                if mutating:
+            code, failed = 0, []
+            try:
+                for scope in scopes:
+                    scoped = args
+                    if command in {"update", "uninstall"} and packages and not selected:
+                        scoped = [a for a in args if a not in packages or routed[a] == scope]
                     refresh = command == "update" and (set(packages) if packages else True)
-                    reconcile_hidden(root, scope, refresh)
+                    if mutating and command != "uninstall":
+                        outcome = deploy(root, scope, scoped)
+                        if outcome.code:
+                            # One broken package must not hold back the other scope or the hidden dependencies.
+                            code = code or outcome.code
+                            failed.append((scope, outcome))
+                            try:
+                                reconcile_hidden(root, scope, refresh, keep_missing=True)
+                            except (Error, hidden.HiddenError, OSError) as error:
+                                print(f"super-apm: {type(error).__name__ if isinstance(error, OSError) else error}", file=sys.stderr)
+                            continue
+                        if not packages:
+                            hooks.clear_failure(root, scope, command)
+                    else:
+                        result = native(root, scope, scoped)
+                        code = code or result
+                        if result:
+                            if mutating:
+                                break
+                            continue
+                    if mutating and (root / LOCAL / "apm.yml").exists():
+                        sync(root)
+                    if mutating:
+                        reconcile_hidden(root, scope, refresh)
+            finally:
+                # Last on screen, also when a later scope stops with an error of its own.
+                for scope, outcome in failed:
+                    report(scope, command, outcome)
             if not code and refresh_hook and command in {"install", "update"} and not dry_run:
                 try:
                     hooks.ensure(root)

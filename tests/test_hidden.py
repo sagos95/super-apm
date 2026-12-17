@@ -350,7 +350,7 @@ class HiddenTests(unittest.TestCase):
         self.owner()
         app.main(["install"])
         (self.root / app.LOCAL).mkdir(exist_ok=True)
-        with patch.object(app, "native", lambda root, scope, args: 0):
+        with patch.object(app, "native", lambda root, scope, args, captured=None: 0):
             self.assertEqual(hooks.worker(["--project", str(self.root)]), 0)
         self.assertEqual(self.lock_calls(), [["lock"], ["lock", "--update"]])
 

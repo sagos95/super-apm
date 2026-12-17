@@ -102,7 +102,7 @@ class HookTests(unittest.TestCase):
 
     def test_pinned_shared_and_first_local_update(self):
         calls = []
-        with patch.object(app, "native", lambda root, scope, args: calls.append((scope, args)) or 0), patch.object(app, "sync"):
+        with patch.object(app, "native", lambda root, scope, args, captured=None: calls.append((scope, args)) or 0), patch.object(app, "sync"):
             self.assertEqual(hooks.worker(["--project", str(self.root), "--shared-policy", "pinned"]), 0)
         self.assertEqual(calls, [("shared", ["install"]), ("local", ["update", "--yes"])])
         state = json.loads((self.local / hooks.STATE).read_text())
@@ -114,7 +114,7 @@ class HookTests(unittest.TestCase):
         import time
         (self.local / hooks.STATE).write_text(json.dumps({"shared_updated_at": time.time(), "local_updated_at": time.time()}))
         calls = []
-        with patch.object(app, "native", lambda root, scope, args: calls.append((scope, args)) or 0), patch.object(app, "sync"):
+        with patch.object(app, "native", lambda root, scope, args, captured=None: calls.append((scope, args)) or 0), patch.object(app, "sync"):
             hooks.worker(["--project", str(self.root)])
         self.assertEqual(calls, [("shared", ["install"]), ("local", ["install"])])
 
@@ -123,14 +123,14 @@ class HookTests(unittest.TestCase):
         calls = []
         (self.local / upstream.CONFIG).write_text("upstreams:\n- {path: .apm/skills/example, source: /nonexistent, subpath: skills/example}\n")
         with patch.object(upstream, "sync", lambda root, trash: calls.append("upstream") or []), \
-                patch.object(app, "native", lambda root, scope, args: calls.append(scope) or 0), patch.object(app, "sync"):
+                patch.object(app, "native", lambda root, scope, args, captured=None: calls.append(scope) or 0), patch.object(app, "sync"):
             self.assertEqual(hooks.worker(["--project", str(self.root)]), 0)
         self.assertEqual(calls, ["upstream", "shared", "local"])
         self.assertEqual(json.loads((self.local / hooks.STATE).read_text())["results"]["upstream"], 0)
 
     def test_shared_failure_does_not_prevent_independent_local_update(self):
         calls = []
-        def native(root, scope, args): calls.append(scope); return 9 if scope == "shared" else 0
+        def native(root, scope, args, captured=None): calls.append(scope); return 9 if scope == "shared" else 0
         with patch.object(app, "native", native), patch.object(app, "sync"):
             self.assertEqual(hooks.worker(["--project", str(self.root)]), 1)
         self.assertEqual(calls, ["shared", "local"])
@@ -141,7 +141,7 @@ class HookTests(unittest.TestCase):
 
     def test_shared_exception_does_not_prevent_local_update(self):
         calls = []
-        def native(root, scope, args):
+        def native(root, scope, args, captured=None):
             calls.append(scope)
             if scope == "shared": raise app.Error("opaque-private-error")
             return 0

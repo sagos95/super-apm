@@ -25,7 +25,7 @@ Super-apm lets you install and update both team tools and your own additions wit
 Requires Python 3.11+, Git, uv, and APM on your PATH. Tested with APM 0.32.0.
 
 ```sh
-uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.14.1'
+uv tool install 'git+https://github.com/sagos95/super-apm.git@v0.15.0'
 ```
 
 ## Use
@@ -104,6 +104,21 @@ The hook goes where the project keeps its packages. A project with a shared `apm
 To skip the hook, which should be rare, pass `--no-hooks` or set `SUPER_APM_NO_HOOKS=1`. To keep shared versions fixed, run `super-apm hooks install --shared-policy pinned`; local packages still update daily.
 
 Approve the changed hooks in Codex and restart your agent session.
+
+## When one package is broken
+
+An author may delete a skill or close a repository. APM then fails the whole install. super-apm names the package and the reason, and finishes everything that does not depend on it:
+
+- **Hidden dependencies** are installed for packages already on disk, first of all the project's own skills in `.apm/skills/`. Methods of a package that the failure left missing stay in place.
+- **Local packages** install as usual.
+- **The other shared packages** update if the broken one is already recorded in `apm.lock.yaml`. The broken one keeps working at its old version and is tried again a day later. By hand, this needs `super-apm update --yes`.
+
+The exit code stays non-zero. The notice at session start, `super-apm status` and the log `.apm-local/super-apm-hook.log` show why a background refresh failed, without logins, tokens or URL parameters.
+
+What super-apm cannot do:
+
+- **There is no `apm.lock.yaml`, as in a fresh clone.** APM does not install part of the list, so no shared package is installed until the broken one leaves `apm.yml`. APM leaves the files of healthy skills on disk without recording them as its own. After the fix, run `super-apm install --shared --force`. It overwrites files with the same names, so save your edits to them first.
+- **The unavailable package was just added and is not in `apm.lock.yaml`.** The other shared packages do not update either.
 
 ## Review of package updates
 

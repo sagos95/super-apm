@@ -248,10 +248,16 @@ raise SystemExit(int(os.environ.get("FAKE_APM_EXIT", "0")))
         self.assertEqual(app.main(["audit", "--local"]), 1)
         self.assertFalse((self.root / app.LOCAL).exists())
 
-    def test_native_failure_propagates_and_stops_second_scope(self):
+    def test_native_failure_propagates_and_still_runs_second_scope(self):
         self.manifest(); self.manifest(True)
         with patch.dict(os.environ, {"FAKE_APM_EXIT": "7"}):
             self.assertEqual(app.main(["update"]), 7)
+        self.assertEqual([Path(c["cwd"]) for c in self.native_calls()], [self.root, self.root / app.LOCAL])
+
+    def test_failed_uninstall_stops_second_scope(self):
+        self.manifest(packages=("team/shared",)); self.manifest(True, ("owner/local",))
+        with patch.dict(os.environ, {"FAKE_APM_EXIT": "7"}):
+            self.assertEqual(app.main(["uninstall", "team/shared", "owner/local"]), 7)
         self.assertEqual(len(self.native_calls()), 1)
 
     def test_audit_checks_second_scope_after_first_failure(self):

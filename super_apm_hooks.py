@@ -350,6 +350,61 @@ def schedule(root: Path, args: list[str], payload: dict | None = None) -> int:
     return 0
 
 
+def failures(state: dict) -> dict[str, dict]:
+    """Recorded failure of each scope; state written by an older release has none."""
+    value = state.get("failures")
+    return value if isinstance(value, dict) else {}
+
+
+def failure_line(scope: str, record: dict) -> str:
+    import super_apm_failure as failure
+    detail = failure.describe(record) or "unknown reason; run super-apm install to see it"
+    return f"{scope} packages not refreshed: {detail}" + ("; the others were updated" if record.get("others_updated") else "")
+
+
+def settle(root: Path, state: dict, scope: str, command: str, outcome) -> None:
+    """Keep a scope's failure on record until a run proves it gone.
+
+    After a partial update the next runs only install from the lock. They succeed while the broken
+    package stays at its old version, so the record goes when an update succeeds or the package
+    leaves the manifest.
+    """
+    import super_apm as app
+    import super_apm_failure as failure
+    recorded = state["failures"] = failures(state)
+    if outcome.code:
+        recorded[scope] = outcome.record()
+    elif scope in recorded:
+        record = recorded.pop(scope)
+        if command != "update" and record.get("others_updated"):
+            names = {package.name for package in failure.declared(root if scope == "shared" else root / app.LOCAL)}
+            packages = {name: reason for name, reason in record["packages"].items() if name in names}
+            if packages:
+                recorded[scope] = {**record, "packages": packages}
+
+
+def clear_failure(root: Path, scope: str, command: str) -> None:
+    """Drop the background refresh's failure that a manual run has fixed."""
+    import super_apm as app
+    import super_apm_failure as failure
+    path = root / app.LOCAL / STATE
+    if not path.is_file():
+        return
+    with file_lock(path.with_name(".hook-launch.lock")):
+        state = read_json(path)
+        if scope in failures(state):
+            settle(root, state, scope, command, failure.Outcome(0))
+            write_private(path, json.dumps(state, indent=2) + "\n")
+
+
+def failure_notice(state: dict) -> dict:
+    results = state.get("results") if isinstance(state.get("results"), dict) else {}
+    lines = [failure_line(scope, record) for scope, record in failures(state).items() if results.get(scope)]
+    detail = f" {'. '.join(lines)}." if lines else ""
+    return {"systemMessage": f"super-apm: the previous background package refresh failed.{detail} "
+                             "Run super-apm status and retry super-apm install in this project."}
+
+
 def launch(root: Path, args: list[str]) -> list[dict]:
     """Start the background refresh; return the notices its recorded state calls for."""
     import super_apm as app
@@ -359,7 +414,7 @@ def launch(root: Path, args: list[str]) -> list[dict]:
     with file_lock(local / ".hook-launch.lock"):
         state = read_json(local / STATE)
         if state.get("status") == "failed" and state.get("notified_at") != state.get("finished_at"):
-            outputs.append({"systemMessage": "super-apm: the previous background package refresh failed. Run super-apm status and retry super-apm install in this project."})
+            outputs.append(failure_notice(state))
             state["notified_at"] = state.get("finished_at")
         offered = release.offer(root, args, state, time.time())
         if offered:
@@ -379,6 +434,45 @@ def launch(root: Path, args: list[str]) -> list[dict]:
     return outputs
 
 
+def refresh_scope(root: Path, scope: str, options, state: dict) -> int:
+    """Refresh one scope; hidden dependencies follow even when APM could not finish."""
+    import super_apm as app
+    import super_apm_failure as failure
+    local = root / app.LOCAL
+    due = time.time() - state.get(f"{scope}_updated_at", 0) >= 86400
+    command = "update" if due and not (scope == "shared" and options.shared_policy == "pinned") else "install"
+    try:
+        outcome = failure.Outcome(0)
+        if scope == "shared" and options.pre_shared:
+            script = (root / options.pre_shared).resolve()
+            if not script.is_relative_to(root) or not script.is_file():
+                raise HookError("Invalid shared pre-step")
+            if code := subprocess.run([sys.executable, str(script)], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                outcome = failure.Outcome(code, reason="the --pre-shared script failed")
+        if not outcome.code:
+            outcome = app.deploy(root, scope, [command] + (["--yes"] if command == "update" else []))
+    except Exception as error:
+        # Exception text may contain runtime configuration. Record its type only.
+        state[f"{scope}_error_type"] = type(error).__name__
+        outcome = failure.Outcome(1, reason=type(error).__name__)
+    settle(root, state, scope, command, outcome)
+    if outcome.code:
+        print(f"[super-apm] {failure_line(scope, outcome.record())}", flush=True)
+    refreshed = not outcome.code or outcome.others_updated
+    code = outcome.code
+    try:
+        if not outcome.code and (local / "apm.yml").exists():
+            app.sync(root)
+        # A run that updated nothing is retried every session; it must not re-resolve hidden dependencies each time.
+        app.reconcile_hidden(root, scope, command == "update" and refreshed, keep_missing=bool(outcome.code))
+    except Exception as error:
+        state[f"{scope}_error_type"] = type(error).__name__
+        code, refreshed = code or 1, False
+    if refreshed and command == "update":
+        state[f"{scope}_updated_at"] = time.time()
+    return code
+
+
 def worker(args: list[str]) -> int:
     import super_apm as app
     options = parse_policy(args, worker=True)
@@ -393,7 +487,8 @@ def worker(args: list[str]) -> int:
         import super_apm_release as release
         release.refresh(state, time.time())
         with operation_lock(root):
-            now = time.time()
+            # A manual run may have fixed a recorded failure while this worker waited for the lock.
+            state["failures"] = failures(read_json(local / STATE))
             # Refresh owner-only snapshots first, so the shared install deploys the new version.
             import super_apm_upstream as upstream
             if upstream.load(root):
@@ -406,28 +501,7 @@ def worker(args: list[str]) -> int:
             for scope, directory in (("shared", root), ("local", local)):
                 if not (directory / "apm.yml").is_file():
                     continue
-                last = state.get(f"{scope}_updated_at", 0)
-                command = "install" if scope == "shared" and options.shared_policy == "pinned" else ("update" if now - last >= 86400 else "install")
-                code = 0
-                try:
-                    if scope == "shared" and options.pre_shared:
-                        script = (root / options.pre_shared).resolve()
-                        if not script.is_relative_to(root) or not script.is_file():
-                            raise HookError("Invalid shared pre-step")
-                        code = subprocess.run([sys.executable, str(script)], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-                    if not code:
-                        call = [command] + (["--yes"] if command == "update" else [])
-                        code = app.native(root, scope, call)
-                    if not code and (local / "apm.yml").exists():
-                        app.sync(root)
-                    if not code:
-                        app.reconcile_hidden(root, scope, command == "update")
-                except Exception as error:
-                    code = 1
-                    state[f"{scope}_error_type"] = type(error).__name__
-                result[scope] = code
-                if not code and command == "update":
-                    state[f"{scope}_updated_at"] = time.time()
+                result[scope] = refresh_scope(root, scope, options, state)
             if options.global_updates and (Path.home() / ".apm/apm.yml").is_file():
                 global_root = Path.home() / ".apm"
                 with file_lock(global_root / ".super-apm-update.lock"):
