@@ -151,7 +151,10 @@ raise SystemExit(int(os.environ.get("FAKE_APM_EXIT", "0")))
         (self.root / app.LOCAL / app.RECEIPT).write_text(json.dumps({
             ".agents/skills/example-skill": ".apm-local/.agents/skills/example-skill",
             ".claude/skills/example-skill": ".apm-local/.claude/skills/example-skill"}))
-        self.assertEqual(app.sync(self.root), 1)
+        retired = self.base / "retired-link"
+        with patch.object(app, "trash", lambda path: path.rename(retired)):
+            self.assertEqual(app.sync(self.root), 1)
+        self.assertEqual(os.readlink(retired), "../../.apm-local/.agents/skills/example-skill")
         self.assertEqual(os.readlink(link), "../.apm-local/.agents/skills/example-skill")
         self.assertTrue((link / "SKILL.md").is_file())
 
